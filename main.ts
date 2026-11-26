@@ -1,84 +1,74 @@
-// Last Text at One Percent entry runner.
-// Reads entry.txt next to this file, validates it, and copies it byte-for-byte
-// into the output directory (MAKEFUN_OUTPUT_DIR, default /output).
+// Last Text at One Percent — entry runner.
+//
+// Takes the finished one-line message stored in entry.txt (sitting next to
+// this file) and drops an exact copy at $MAKEFUN_OUTPUT_DIR/entry.txt,
+// defaulting to /output/entry.txt. Nothing is fetched, generated or changed
+// along the way: the file that lands in the output directory is the file
+// that was committed, byte for byte.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-function fail(message: string): never {
-  console.error(`error: ${message}`);
+const MAX_CHARS = 200;
+
+function abort(reason: string): never {
+  console.error(`entry runner: ${reason}`);
   process.exit(1);
 }
 
-async function main(): Promise<void> {
-  // Resolve entry.txt relative to this file, never relative to the CWD.
-  const here = dirname(fileURLToPath(import.meta.url));
-  const sourcePath = join(here, "entry.txt");
+async function run(): Promise<void> {
+  const folder = dirname(fileURLToPath(import.meta.url));
+  const entryFile = join(folder, "entry.txt");
 
-  let raw: Buffer;
-  try {
-    raw = await readFile(sourcePath);
-  } catch (err) {
-    fail(`cannot read ${sourcePath}: ${(err as Error).message}`);
-  }
+  const bytes = await readFile(entryFile).catch((cause: unknown) => {
+    abort(`could not read ${entryFile}: ${(cause as Error).message}`);
+  });
 
-  // Decode as strict UTF-8: invalid sequences must fail loudly, not be
-  // silently replaced.
-  let text: string;
+  // The gate wants strict UTF-8, so a bad byte sequence ends the run here
+  // instead of turning into a replacement character downstream.
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let message: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    message = decoder.decode(bytes);
   } catch {
-    fail(`${sourcePath} is not valid UTF-8`);
+    abort(`${entryFile} is not valid UTF-8`);
   }
 
-  // Validate: exactly one line, 1-200 characters, not blank, and no stray
-  // leading/trailing whitespace (a padded line would still pass the gate
-  // but reads worse and wastes the economy the judge scores on).
-  if (text.includes("\r") || text.includes("\n")) {
-    fail("entry must be exactly one line (no CR or LF characters)");
+  // The brief allows a single message of 1-200 characters: one line, no
+  // surrounding blank space, nothing but the text itself. The 200 cap is
+  // the brief's own limit, so it stays a named constant up top.
+  const length = [...message].length;
+  if (message.includes("\n") || message.includes("\r")) {
+    abort("the entry must fit on exactly one line");
   }
-  if (text !== text.trim()) {
-    fail("entry must not start or end with whitespace");
+  if (message.trim() !== message) {
+    abort("the entry must not begin or end with whitespace");
   }
-  const chars = [...text].length;
-  if (chars < 1 || chars > 200) {
-    fail(`entry must be 1-200 characters, got ${chars}`);
-  }
-  if (text.trim().length === 0) {
-    fail("entry must not be empty or whitespace-only");
+  if (length < 1 || length > MAX_CHARS) {
+    abort(`the entry must be 1-${MAX_CHARS} characters, got ${length}`);
   }
 
-  // Write the raw bytes unchanged into the output directory. An env var
-  // set to an empty string counts as unset, so it falls back to /output.
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() || "/output";
-  const outPath = join(outDir, "entry.txt");
-  try {
-    await mkdir(outDir, { recursive: true });
-    await writeFile(outPath, raw);
-  } catch (err) {
-    fail(`cannot write ${outPath}: ${(err as Error).message}`);
+  const targetDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() || "/output";
+  const targetFile = join(targetDir, "entry.txt");
+  await mkdir(targetDir, { recursive: true }).catch((cause: unknown) => {
+    abort(`could not create ${targetDir}: ${(cause as Error).message}`);
+  });
+  await writeFile(targetFile, bytes).catch((cause: unknown) => {
+    abort(`could not write ${targetFile}: ${(cause as Error).message}`);
+  });
+
+  // Prove the copy landed intact before reporting success.
+  const landed = await readFile(targetFile).catch((cause: unknown) => {
+    abort(`could not read back ${targetFile}: ${(cause as Error).message}`);
+  });
+  if (!landed.equals(bytes)) {
+    abort(`${targetFile} differs from ${entryFile} after writing`);
   }
 
-  // Read the output back and confirm it matches the source byte for byte.
-  let written: Buffer;
-  try {
-    written = await readFile(outPath);
-  } catch (err) {
-    fail(`cannot read back ${outPath}: ${(err as Error).message}`);
-  }
-  if (written.length !== raw.length || !written.equals(raw)) {
-    fail(
-      `${outPath} (${written.length} bytes) does not match ${sourcePath} (${raw.length} bytes) byte for byte`,
-    );
-  }
-
-  console.log(`source: ${sourcePath}`);
-  console.log(`output: ${outPath}`);
-  console.log(`characters: ${chars}`);
-  console.log(`bytes: ${raw.length}`);
-  console.log(`entry: ${text}`);
+  console.log(`wrote ${targetFile} (${length} characters, ${bytes.length} bytes)`);
+  console.log(message);
 }
 
-main().catch((err: unknown) => {
-  fail(err instanceof Error ? err.message : String(err));
+run().catch((cause: unknown) => {
+  abort(cause instanceof Error ? cause.message : String(cause));
 });
